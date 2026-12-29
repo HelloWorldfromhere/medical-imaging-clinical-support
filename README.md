@@ -56,10 +56,11 @@ FastAPI REST API -- Docker -- GCP Cloud Run
 | Retrieval | Hybrid BM25 + vector search, Reciprocal Rank Fusion |
 | Vector Search | PostgreSQL + pgvector, in-memory NumPy (dev) |
 | Database | PostgreSQL (documents, query logs) |
-| Data Engineering | PubMed E-Utilities API, ETL pipeline, JSON cache |
+| Data Engineering | PubMed E-Utilities API, ETL pipeline, JSON cache, PySpark |
 | Backend API | FastAPI (async), Pydantic v2 |
 | Containerization | Docker, Docker Compose |
 | Cloud | GCP Cloud Run |
+| Testing and CI | pytest (16 endpoint tests), ruff, GitHub Actions |
 | Evaluation | Semantic Precision, Topic Coverage, 20-case clinical test suite |
 
 ---
@@ -75,9 +76,12 @@ medical-imaging-clinical-support/
 ├── docker-compose.yml
 ├── .dockerignore
 │
+├── .github/workflows/
+│   └── ci.yml                   # Lint, 16 endpoint tests, Spark scale test
+│
 ├── api/
 │   ├── __init__.py
-│   ├── main.py                  # FastAPI application (4 endpoints)
+│   ├── main.py                  # FastAPI application (8 endpoints)
 │   └── schemas.py               # Pydantic request/response models
 │
 ├── rag/
@@ -101,6 +105,7 @@ medical-imaging-clinical-support/
 ├── pipelines/
 │   ├── pubmed_etl.py            # PubMed API ingestion (PostgreSQL)
 │   ├── pubmed_fetch_json.py     # PubMed fetch to JSON cache
+│   ├── spark_corpus_pipeline.py # PySpark pipeline and scale test
 │   └── pubmed_cache/
 │       └── documents.json       # 775 PubMed abstracts (0 duplicates)
 │
@@ -114,9 +119,13 @@ medical-imaging-clinical-support/
 │   ├── test_spotcheck.py        # Visual chunk inspection
 │   └── fetch_weak_conditions.py # Targeted corpus expansion
 │
+├── tests/
+│   ├── conftest.py              # Mocked models and data
+│   └── test_endpoints.py        # 16 endpoint tests
+│
 ├── run_evaluation.py            # Full evaluation entry point
 ├── test_final_optimization.py   # Best config benchmark
-└── test_api.py                  # API endpoint tests
+└── test_api.py                  # Quick check against a running server
 ```
 
 ---
@@ -125,8 +134,12 @@ medical-imaging-clinical-support/
 
 | Method | Endpoint | Description |
 |--------|----------|-------------|
+| GET | `/` | Frontend landing page |
 | GET | `/health` | Service health check (corpus loaded, chunk count) |
+| GET | `/conditions` | List of supported conditions (14 pathologies + Normal) |
 | GET | `/stats` | Corpus size, embedding model, retrieval config |
+| POST | `/predict` | Upload a chest X-ray and get condition predictions |
+| POST | `/analyze` | Full pipeline: X-ray, CNN prediction, retrieval, clinical summary |
 | POST | `/retrieve` | Retrieve top-k relevant chunks for a clinical query |
 | POST | `/query` | Full RAG pipeline: retrieve + generate clinical summary |
 
@@ -186,12 +199,26 @@ docker compose up --build
 
 Visit `http://localhost:8080/docs` — the container loads the embedding model and indexes 775 documents on startup (~40s).
 
-### Run API Tests
+### Run the Tests
 
 ```bash
-# Start server in one terminal, then in another:
+# 16 endpoint tests (models and data are mocked, so no server, GPU or database is needed)
+pip install pytest pytest-asyncio httpx
+python -m pytest tests/ -v
+
+# Quick check against a running server: start the server in one terminal, then in another:
 python test_api.py
 ```
+
+### Continuous Integration
+
+GitHub Actions runs three checks on every push and pull request to `main` ([ci.yml](.github/workflows/ci.yml)):
+
+1. Linting with ruff
+2. The 16 endpoint tests with pytest
+3. A PySpark scale test that splits and deduplicates 775 to 38,750 documents (the 775 abstracts copied up to 50 times)
+
+In the April 2026 benchmark, throughput rose from 34 documents per second at 775 documents to 1,640 at 38,750, because Spark's start-up time is spread over more work. Details are in section 13 of [ARCHITECTURE.md](ARCHITECTURE.md).
 
 ---
 
@@ -258,7 +285,7 @@ Built as a portfolio project demonstrating full-stack ML engineering: from model
 
 **Author:** Ion Turcan, Bachelor of Computer Science, Concordia University (May 2026)
 
-**Other work:** 3rd Place ($2,000 prize), Mila x Bell x Kids Help Phone AI Safety Hackathon (80+ teams) — built a multilingual content safety classifier with XLM-RoBERTa (F1=0.882)
+**Other work:** 3rd place of 80+ teams ($2,000 prize, team of 5), Mila x Bell x Kids Help Phone AI Safety Hackathon — built a multilingual safety filter for youth mental health chats
 
 **Contact:** [LinkedIn](https://www.linkedin.com/in/ionel-turcan-ab6890234/) | [GitHub](https://github.com/HelloWorldfromhere)
 
