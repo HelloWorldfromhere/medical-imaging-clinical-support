@@ -3,7 +3,7 @@
 
 > **Purpose:** This document records every significant architectural decision made during development — what was chosen, what alternatives were considered, and *why*. This is the difference between a portfolio project and a tutorial copy.
 
-> **Live Demo:** [medical-rag-api-178239714315.northamerica-northeast1.run.app](https://medical-rag-api-178239714315.northamerica-northeast1.run.app)
+> **Live Demo:** currently offline, can be relaunched on request
 
 ---
 
@@ -458,7 +458,7 @@ JSON corpus (775+ docs)
 
 ### Scale Test Results
 
-Benchmarked on GitHub Actions CI (Ubuntu, 2 vCPU, Python 3.11, Java 17):
+Benchmarked in April 2026 on GitHub Actions CI (standard Ubuntu runner, 2 partitions, Python 3.11, Java 17):
 
 | Scale | Documents | Chunks | Chunk (ms) | Dedup (ms) | Total (ms) | Throughput |
 |-------|-----------|--------|------------|------------|------------|------------|
@@ -524,3 +524,4 @@ Benchmarked on GitHub Actions CI (Ubuntu, 2 vCPU, Python 3.11, Java 17):
 | 2026-04-07 | CI/CD pipeline: 16 pytest + flake8 + PySpark scale test via GitHub Actions | Ion Turcan |
 | 2026-04-07 | Frontend UX: synced dual-dropdown, 15 NIH sample cases, two-shine system | Ion Turcan |
 | 2026-04-07 | Fixed MIN_CONFIDENCE (0.30→0.15), click propagation, PR workflow | Ion Turcan |
+| 2026-12-28 | Marked the live demo as offline, replaced the CPU count in the Spark benchmark with the runner type | Ion Turcan |
