@@ -74,8 +74,8 @@ FastAPI REST API -- Docker -- GCP Cloud Run
 | Deep Learning | PyTorch, EfficientNet-B3 (transfer learning) |
 | NLP / Embeddings | all-MiniLM-L6-v2 (deployed), all-mpnet-base-v2, BioLORD and PubMedBERT (compared) |
 | Retrieval | Vector search with cosine similarity (deployed), hybrid BM25 + vector with Reciprocal Rank Fusion (tested offline) |
-| Vector Storage | In-memory NumPy (deployed), PostgreSQL + pgvector (optional, in `rag/`) |
-| Database | PostgreSQL (documents and query logs, optional) |
+| Vector Storage | In-memory NumPy. Code for PostgreSQL + pgvector is in `rag/`, but the deployed app does not use it |
+| Database | PostgreSQL 16, storing the abstracts on the development machine |
 | Data Engineering | PubMed E-Utilities API, ETL pipeline, JSON cache, PySpark |
 | Backend API | FastAPI (async), Pydantic v2 |
 | Containerization | Docker, Docker Compose |

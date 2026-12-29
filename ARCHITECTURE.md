@@ -170,12 +170,12 @@ Thresholds saved to `models/checkpoints/optimal_thresholds.json` and loaded by t
 
 ## 7. Database Design
 
-**Engine:** PostgreSQL 16 with pgvector extension (optional). The deployed app runs without it: `api/main.py` sets `use_postgres=False` and keeps the vectors in memory.
+**Engine:** PostgreSQL 16, storing the abstracts on the development machine. The code for vector search with pgvector is in `rag/`, but the deployed app runs without a database: `api/main.py` sets `use_postgres=False` and keeps the vectors in memory.
 
 | Option | Pros | Cons | Decision |
 |--------|------|------|----------|
 | SQLite | Zero setup, single file | No vector search, no concurrency | Phase 1 prototyping only |
-| **PostgreSQL + pgvector** | **Vector search, production-grade, ACID** | **Setup complexity** | **Selected** |
+| **PostgreSQL + pgvector** | **Vector search, production-grade, ACID** | **Setup complexity** | **Selected, not used by the deployed app** |
 | Pinecone | Managed vector DB | Vendor lock-in, cost | Not needed at this scale |
 
 **Rationale:** PostgreSQL with pgvector handles both relational data (corpus metadata) and vector similarity search (embeddings) in a single database. This avoids the complexity of maintaining separate stores. At 775 documents / 4,705 chunks, a managed vector database like Pinecone would be over-engineering, and the vectors also fit in the app's memory.
