@@ -256,7 +256,7 @@ PubMed API usage complies with NLM terms of service. Rate limits respected. All 
 
 Built as a portfolio project demonstrating full-stack ML engineering: from model selection and systematic evaluation to production API deployment.
 
-**Author:** Ion Turcan — CS Student, Concordia University (Graduating August 2026)
+**Author:** Ion Turcan, Bachelor of Computer Science, Concordia University (May 2026)
 
 **Other work:** 3rd Place ($2,000 prize), Mila x Bell x Kids Help Phone AI Safety Hackathon (80+ teams) — built a multilingual content safety classifier with XLM-RoBERTa (F1=0.882)
 
