@@ -1,7 +1,7 @@
 # Architecture Documentation
 ## Medical Imaging + RAG Clinical Decision Support System
 
-> **Purpose:** This document records every significant architectural decision made during development — what was chosen, what alternatives were considered, and *why*. This is the difference between a portfolio project and a tutorial copy.
+> **Purpose:** This document records every significant architectural decision made during development — what was chosen, what alternatives were considered, and *why*.
 
 > **Live Demo:** currently offline, can be relaunched on request
 
@@ -22,7 +22,8 @@
 11. [Deployment Architecture — Phase 4](#11-deployment-architecture--phase-4)
 12. [Testing & CI/CD Pipeline](#12-testing--cicd-pipeline)
 13. [Spark Corpus Scaling Pipeline](#13-spark-corpus-scaling-pipeline)
-14. [Key Learnings & Trade-offs](#14-key-learnings--trade-offs)
+14. [Frontend UX & Sample Case System](#14-frontend-ux--sample-case-system)
+15. [Key Learnings & Trade-offs](#15-key-learnings--trade-offs)
 
 ## 1. Project Phases
 
@@ -31,7 +32,7 @@
 | **Phase 1** | Binary CNN classifier (NORMAL vs PNEUMONIA) | ✅ Complete | Establish baseline, validate training pipeline, prove clinical metric reasoning |
 | **Phase 2** | Multi-label CNN classifier (ChestX-ray14, 14 conditions) | ✅ Complete | Real clinical utility requires multi-condition detection |
 | **Phase 3** | RAG pipeline — PubMed literature retrieval per detected condition | ✅ Complete | LLM-powered clinical context for each detected pathology |
-| **Phase 4** | FastAPI + Docker + GCP Cloud Run deployment | ✅ Complete | Production-grade, publicly accessible system |
+| **Phase 4** | FastAPI + Docker + GCP Cloud Run deployment | ✅ Complete | Public deployment (the demo is currently offline) |
 
 **Why phase it this way?**
 Starting with binary classification validates the entire training pipeline (data loading, augmentation, GPU training, evaluation) on a well-understood problem before scaling to 14-class multi-label classification. A common mistake is attempting full complexity before the infrastructure is proven.
@@ -50,6 +51,7 @@ Starting with binary classification validates the entire training pipeline (data
 
 **Dataset:** NIH Clinical Center ChestX-ray14
 **Size:** 112,120 images | 14 pathology labels | Multi-label
+**Images used:** Every image with a finding, plus an equal number without one (`load_data()` in `train_multilabel.py`)
 **Split:** Patient-level split (80/10/10) to prevent data leakage — images from the same patient never appear in both train and test.
 
 | Option | Size | Classes | Pros | Cons |
@@ -71,14 +73,16 @@ Starting with binary classification validates the entire training pipeline (data
 **Classifier:** Dropout(0.4) → Linear(1536, 14)
 **Loss:** BCEWithLogitsLoss (multi-label binary cross-entropy)
 
-| Option | Parameters | AUC | Rationale |
+| Option | Parameters | Result | Rationale |
 |--------|-----------|-----|-----------|
-| ResNet50 | 25.6M | 0.801 (Phase 1) | Solid baseline, well-understood |
-| **EfficientNet-B3** | **12.2M** | **0.820** | **Better accuracy-to-compute ratio, compound scaling** |
-| DenseNet121 | 8.0M | ~0.81 (literature) | Common in CheXNet papers, fewer parameters |
+| ResNet50 | 25.6M | Phase 1: 85.9% accuracy, 9 of 390 pneumonia cases missed | Solid baseline, well-understood |
+| **EfficientNet-B3** | **12.2M** | **Phase 1: 85.4% accuracy, 3 of 390 missed. Phase 2: test AUC 0.799** | **Fewest missed cases, half the parameters** |
+| DenseNet121 | 8.0M | Not trained | Common in CheXNet papers, fewer parameters |
+
+Phase 1 was measured on 624 test images. Confusion matrices: [EfficientNet-B3](evaluation/plots/efficientnet_b3_confusion_matrix.png) and [ResNet50](https://github.com/HelloWorldfromhere/medical-imaging-clinical-support/blob/871f848/evaluation/plots/resnet50_confusion_matrix.png).
 
 **Why EfficientNet-B3 over ResNet50?**
-EfficientNet's compound scaling (depth + width + resolution) achieves higher accuracy with fewer parameters. The B3 variant balances performance and training time on a consumer GPU (RTX 3060, 12GB). Freezing the first 6 feature blocks reduces trainable parameters while preserving low-level feature extraction from ImageNet pre-training.
+It missed 3 pneumonia cases against 9 for ResNet50, with half the parameters. ResNet50 was slightly more accurate overall, but in screening a missed case is worse than a false alarm. The B3 variant balances performance and training time on a laptop GPU (RTX 3060, 6GB). Freezing the first 6 feature blocks reduces trainable parameters while preserving low-level feature extraction from ImageNet pre-training.
 
 ---
 
@@ -86,14 +90,14 @@ EfficientNet's compound scaling (depth + width + resolution) achieves higher acc
 
 | Parameter | Value | Rationale |
 |-----------|-------|-----------|
-| Optimizer | Adam | Standard for fine-tuning, adaptive learning rates |
+| Optimizer | AdamW | Standard for fine-tuning, adaptive learning rates |
 | Learning rate | 1e-4 | Lower than training from scratch — fine-tuning requires smaller updates |
 | Weight decay | 1e-5 | Light regularization |
-| Batch size | 16 | Maximum that fits in 12GB VRAM with EfficientNet-B3 |
-| Image size | 224×224 | EfficientNet-B3 default input resolution |
-| Epochs | 15 (early stopped at 9) | Patience=5, min_delta=0.001 |
+| Batch size | 16 | Fits in 6GB VRAM with EfficientNet-B3 |
+| Image size | 224×224 | Standard ImageNet size, lighter than the 300×300 EfficientNet-B3 was designed for |
+| Epochs | Up to 15 (best at 9, stopped at 14) | Patience=5, min_delta=0.001 |
 | Augmentation | RandomCrop(256→224), HorizontalFlip, Rotation(±10°), ColorJitter | Medical images benefit from conservative augmentation |
-| GPU | NVIDIA RTX 3060 (12GB) | Training time: ~2.5 hours |
+| GPU | NVIDIA RTX 3060 Laptop (6GB) | Trained locally |
 
 ---
 
@@ -104,38 +108,40 @@ EfficientNet's compound scaling (depth + width + resolution) achieves higher acc
 **Best Validation AUC:** 0.8197 (epoch 9, early stopped at epoch 14)
 **Test AUC:** 0.7993
 
-#### Per-Class AUC
+#### Per-Class AUC (test set)
 
-| Condition | AUC | Category |
-|-----------|-----|----------|
-| Emphysema | 0.953 | Strong |
-| Hernia | 0.923 | Strong |
-| Edema | 0.916 | Strong |
-| Cardiomegaly | 0.910 | Strong |
-| Pneumothorax | 0.910 | Strong |
-| Effusion | 0.902 | Strong |
-| Fibrosis | 0.869 | Good |
-| Pleural Thickening | 0.857 | Good |
-| Mass | 0.857 | Good |
-| Consolidation | 0.833 | Good |
-| Atelectasis | 0.833 | Good |
-| Pneumonia | 0.814 | Moderate |
-| Nodule | 0.799 | Moderate |
-| Infiltration | 0.737 | Weak |
+| Condition | AUC |
+|-----------|-----|
+| Emphysema | 0.910 |
+| Edema | 0.883 |
+| Cardiomegaly | 0.876 |
+| Pneumothorax | 0.866 |
+| Effusion | 0.860 |
+| Pleural Thickening | 0.826 |
+| Mass | 0.790 |
+| Consolidation | 0.789 |
+| Atelectasis | 0.782 |
+| Fibrosis | 0.766 |
+| Hernia | 0.761 |
+| Nodule | 0.709 |
+| Infiltration | 0.700 |
+| Pneumonia | 0.672 |
 
-**Infiltration (0.737)** is the weakest class. This is a known challenge — "infiltration" is a non-specific radiological term that overlaps with multiple other conditions (pneumonia, consolidation, edema), making it inherently harder to classify.
+Source: `evaluation/multilabel_results.json`. The test set holds patients the model never saw in training.
 
-**Pneumonia (0.814)** is moderate despite clinical importance. This is consistent with published CheXNet results — pneumonia often presents as subtle infiltrates that overlap with other conditions.
+**Pneumonia (0.672) and Infiltration (0.700)** are the weakest classes. "Infiltration" is a non-specific radiological term that overlaps with other conditions (pneumonia, consolidation, edema), and pneumonia often presents as subtle infiltrates, so the two are inherently hard to separate.
 
 ---
 
 ## 6. Per-Class Threshold Optimization
 
-**Problem:** Using a fixed 0.5 threshold for all conditions produced poor F1 scores (mean F1 = 0.239). Multi-label classification with imbalanced classes requires per-class threshold tuning.
+**Problem:** Using a fixed 0.5 threshold for all conditions produced poor F1 scores (mean F1 = 0.161 on the test set). Multi-label classification with imbalanced classes requires per-class threshold tuning.
 
-**Method:** F1-optimal grid search over 100 thresholds (0.05–0.95) per class on the test set. Same approach used in the Mila AI Safety Hackathon for threshold optimization.
+**Method:** F1-optimal grid search over 100 thresholds (0.05–0.95) per class, on 11,196 images from 3,081 patients. Same approach used in the Mila AI Safety Hackathon for threshold optimization. The script is in the project history: [fix_2_optimize_thresholds.py](https://github.com/HelloWorldfromhere/medical-imaging-clinical-support/blob/7aaf23f/fix_2_optimize_thresholds.py).
 
-**Results:**
+**Limit of this result:** The script split the patients in a different order from `train_multilabel.py`, so these images include patients the model was trained on. The thresholds were also chosen and scored on the same images. The AUC values below are therefore higher than the test scores in section 5, and the F1 gain is optimistic. A fair measure would choose the thresholds on the validation patients and score them on the test patients.
+
+**Results on these images:**
 
 | Condition | AUC | Optimal Threshold | F1 @ 0.5 | F1 @ Optimal | Improvement |
 |-----------|-----|-------------------|----------|--------------|-------------|
@@ -154,7 +160,7 @@ EfficientNet's compound scaling (depth + width + resolution) achieves higher acc
 | Fibrosis | 0.869 | 0.132 | 0.041 | 0.218 | +432% |
 | Pneumonia | 0.814 | 0.123 | 0.000 | 0.120 | ∞ |
 
-**Mean F1 improvement: 0.239 → 0.390 (+63%)**
+**Mean F1 on these images: 0.239 → 0.390**
 
 **Key insight:** Most optimal thresholds are well below 0.5 (range: 0.12–0.37). This makes sense for rare conditions — a model trained on imbalanced data assigns lower probabilities to rare classes, so lowering the threshold captures more true positives without excessive false positives.
 
@@ -164,7 +170,7 @@ Thresholds saved to `models/checkpoints/optimal_thresholds.json` and loaded by t
 
 ## 7. Database Design
 
-**Engine:** PostgreSQL 16 with pgvector extension
+**Engine:** PostgreSQL 16 with pgvector extension (optional). The deployed app runs without it: `api/main.py` sets `use_postgres=False` and keeps the vectors in memory.
 
 | Option | Pros | Cons | Decision |
 |--------|------|------|----------|
@@ -172,7 +178,7 @@ Thresholds saved to `models/checkpoints/optimal_thresholds.json` and loaded by t
 | **PostgreSQL + pgvector** | **Vector search, production-grade, ACID** | **Setup complexity** | **Selected** |
 | Pinecone | Managed vector DB | Vendor lock-in, cost | Not needed at this scale |
 
-**Rationale:** PostgreSQL with pgvector handles both relational data (corpus metadata) and vector similarity search (embeddings) in a single database. This avoids the complexity of maintaining separate stores. At 775 documents / 4,705 chunks, a managed vector database like Pinecone would be over-engineering.
+**Rationale:** PostgreSQL with pgvector handles both relational data (corpus metadata) and vector similarity search (embeddings) in a single database. This avoids the complexity of maintaining separate stores. At 775 documents / 4,705 chunks, a managed vector database like Pinecone would be over-engineering, and the vectors also fit in the app's memory.
 
 ---
 
@@ -185,9 +191,11 @@ Thresholds saved to `models/checkpoints/optimal_thresholds.json` and loaded by t
 |---------------|---------------|-----------|
 | Fetch | `pubmed_fetch_json.py` — PubMed API queries | Targeted queries per condition |
 | Cache | `pipelines/pubmed_cache/documents.json` | JSON cache enables reproducible builds |
-| Chunk | Recursive paragraph splitter (800 char target) | Preserves clinical context at paragraph boundaries |
-| Embed | MPNet (`all-mpnet-base-v2`) | Best general-purpose sentence transformer |
-| Index | In-memory BM25 + vector index | Built at startup, fast retrieval |
+| Chunk | Recursive paragraph splitter (450 characters, 50 overlap) | Preserves clinical context at paragraph boundaries |
+| Embed | MiniLM (`all-MiniLM-L6-v2`) | Small general-purpose sentence transformer (80MB) |
+| Index | In-memory vector index (NumPy, cosine similarity) | Built at startup, fast retrieval |
+
+These are the settings of the deployed app. The best offline configuration (section 9) and the Spark pipeline (section 13) use 800-character chunks and MPNet.
 
 **Scheduling:** Manual execution via Python scripts. Airflow was considered but rejected — at 775 documents, the setup overhead exceeds the automation benefit. A migration path to Airflow is documented if corpus grows beyond 5,000 documents.
 
@@ -197,66 +205,90 @@ Thresholds saved to `models/checkpoints/optimal_thresholds.json` and loaded by t
 
 ### 9.1 Evaluation Framework
 
-**Why keyword evaluation failed:** Initial evaluation used keyword matching (checking if expected terms appeared in retrieved chunks). This missed 50%+ of relevant chunks that used synonyms or related concepts. A chunk about "alveolar opacity" is relevant to pneumonia but contains no pneumonia keyword.
+**Why keyword evaluation was not enough:** The first two rounds used keyword matching (checking if expected terms appeared in retrieved chunks). This misses relevant chunks that use synonyms or related concepts. A chunk about "alveolar opacity" is relevant to pneumonia but contains no pneumonia keyword.
 
-**Semantic evaluation (adopted):**
-- **Semantic Precision (Sem-P):** Mean cosine similarity between query and top-k retrieved chunks
-- **Topic Coverage (Top-Cov):** Percentage of test queries where at least one retrieved chunk exceeds relevance threshold
+**Semantic evaluation (Round 3):**
+- **Semantic Precision (Sem-P):** For each retrieved chunk, its best cosine similarity with an expected topic, averaged over the chunks
+- **Topic Coverage (Top-Cov):** Percentage of expected topics matched by at least one retrieved chunk (similarity above 0.45)
+
+**Where the scores come from:** Round 2 is saved in `evaluation/results.json`. One Round 3 run with 20 test cases is saved in `evaluation/semantic_results.json` (MiniLM, fixed 512, vector only: Sem-P 0.501, Top-Cov 52.5%). The other Round 3 scores come from the output of the scripts named below, run in March 2026 with 582 abstracts. The corpus has 775 abstracts now, so a new run will give different scores.
+
+**Limits:** The test lists are short, and each script has its own, so compare rows within a table. Similarity is measured with the same model that does the search, so scores from different models are only a guide.
 
 ### 9.2 Embedding Model Comparison
 
-5 models tested across 20 clinical test cases:
+**Round 1:** MiniLM outperformed BioBERT and PubMedBERT, which were not trained for similarity tasks.
+
+**Round 2:** Medical models that were trained for similarity tasks. Best keyword Precision@5 of each model, over 3 chunking strategies, 20 test cases and 256 abstracts:
+
+| Model | Precision@5 |
+|-------|-------------|
+| **all-MiniLM-L6-v2** | **0.290** |
+| BioLORD-2023-M | 0.280 |
+| S-PubMedBert-MS-MARCO | 0.270 |
+
+**Round 3:** Hybrid search, recursive 800-character chunks, top 5 chunks, 10 test cases (`test_final_optimization.py`):
 
 | Model | Dim | Size | Sem-P | Top-Cov | Decision |
 |-------|-----|------|-------|---------|----------|
-| all-MiniLM-L6-v2 | 384 | 80MB | 0.483 | 63.3% | Fast but lower precision |
-| **all-mpnet-base-v2** | 768 | 420MB | **0.562** | **76.7%** | **Selected — best overall** |
-| BioLORD-2023 | 768 | 420MB | 0.534 | 70.0% | Biomedical-trained, but MPNet generalizes better |
-| multi-qa-mpnet-base-dot-v1 | 768 | 420MB | 0.521 | 66.7% | QA-optimized, weaker on clinical text |
-| all-MiniLM-L12-v2 | 384 | 120MB | 0.501 | 66.7% | Middle ground, not worth the tradeoff |
+| all-MiniLM-L6-v2 | 384 | 80MB | 0.549 | 63.3% | Used in the deployed app |
+| **all-mpnet-base-v2** | 768 | 420MB | **0.552** | **73.3%** | **Best offline** |
+| BioLORD-2023-M | 768 | 420MB | 0.528 | 66.7% | Biomedical training did not help here |
 
-**Why MPNet over BioLORD?** Despite BioLORD's biomedical pre-training, MPNet's larger general training corpus produced better results on our clinical queries. This aligns with research showing that sentence transformer training objective matters more than domain-specific pre-training.
+**What this shows:** In every round, the best score came from a general-purpose model, not a medical one.
 
 ### 9.3 Chunking Strategy Comparison
 
-5 strategies tested:
+5 strategies tested with MiniLM and vector search, top 5 chunks, 5 queries (`scripts/test_chunking.py`):
 
-| Strategy | Chunks | Sem-P | Top-Cov | Decision |
-|----------|--------|-------|---------|----------|
-| Fixed 256 | 3,847 | 0.498 | 60.0% | Too small, fragments context |
-| Fixed 512 | 2,413 | 0.512 | 63.3% | Decent but arbitrary boundaries |
-| **Recursive paragraph (800)** | **2,239** | **0.534** | **73.3%** | **Selected — paragraph-aware** |
-| Sentence-level | 8,912 | 0.476 | 56.7% | Too granular, loses context |
-| Document-level | 775 | 0.401 | 43.3% | Too large, dilutes relevance |
+| Strategy | Chunks | Average characters | Sem-P | Top-Cov | Decision |
+|----------|--------|--------------------|-------|---------|----------|
+| Fixed 256 | 4,590 | 236 | 0.573 | 60.0% | Too small, fragments context |
+| Fixed 512 | 2,413 | 450 | 0.569 | **80.0%** | Best coverage, but arbitrary boundaries |
+| Fixed 1000 | 1,431 | 817 | 0.581 | 70.0% | Arbitrary boundaries |
+| **Recursive paragraph (800)** | **2,239** | **491** | **0.592** | 70.0% | **Best offline, paragraph-aware** |
+| Full abstract (2000) | 926 | 1,178 | 0.552 | 60.0% | Too large, dilutes relevance |
 
 **Why recursive paragraph?** It splits at paragraph boundaries first, preserving complete clinical thoughts. Fixed-size chunking can split a sentence about treatment in half, losing the connection between diagnosis and intervention.
 
 ### 9.4 Retrieval Strategy
 
-**Final configuration:** Hybrid BM25 + vector retrieval with Reciprocal Rank Fusion
+**Search methods** with MiniLM, top 5 chunks, 10 test cases (`scripts/test_advanced_retrieval.py`):
 
-| Component | Configuration | Rationale |
-|-----------|--------------|-----------|
-| Vector search | MPNet embeddings, cosine similarity | Captures semantic meaning |
-| BM25 | 2× weight in RRF fusion | Catches exact medical terms vectors miss |
-| Initial retrieval | k=40 candidates | Wide net before reranking |
-| Final output | k=7 chunks | Focused context for LLM |
-| Relevance floor | 0.30 cosine similarity | Filters noise chunks that would cause LLM hallucination |
+| Method | Chunking | Sem-P | Top-Cov |
+|--------|----------|-------|---------|
+| Vector only | Fixed 512 | 0.536 | 63.3% |
+| Vector only | Recursive 800 | **0.562** | 60.0% |
+| Hybrid BM25 + vector | Recursive 800 | 0.527 | **66.7%** |
+| Hybrid + cross-encoder reranking | Recursive 800 | 0.470 | 60.0% |
 
-**Why hybrid over vector-only?** A query for "Pneumothorax chest tube insertion" needs exact term matching (BM25 finds "chest tube") AND semantic understanding (vectors find "intercostal drainage"). Neither approach alone captures both. BM25 gets 2× weight because medical terminology benefits from exact matching more than general text.
+**What hybrid search adds:** A query for "Pneumothorax chest tube insertion" needs exact term matching (BM25 finds "chest tube") and semantic understanding (vectors find "intercostal drainage"). Here it covered more topics but lowered precision.
 
-**Why relevance threshold filtering?** Without it, low-relevance chunks get passed to the LLM, which generates plausible-sounding but unsupported claims. The 0.30 floor ensures every chunk the LLM sees has meaningful relevance to the query.
+**Negative result:** The cross-encoder (`ms-marco-MiniLM-L-6-v2`) lowered both scores. It was trained on web search queries, not clinical cases.
 
-### 9.5 Improvement Trajectory
+**Tuning the hybrid search** with MPNet, recursive 800, 10 test cases (`scripts/test_targeted_improvements.py`):
 
-| Round | Change | Sem-P | Top-Cov |
-|-------|--------|-------|---------|
-| 1 | Baseline (MiniLM, fixed 512, vector-only) | 0.401 | 43.3% |
-| 2 | MPNet + recursive chunking | 0.534 | 73.3% |
-| 3 | + Hybrid BM25 (2× weight) + corpus expansion (775 docs) | 0.548 | 73.3% |
-| **Final** | **+ k=40→7 reranking + relevance floor 0.30** | **0.562** | **76.7%** |
+| BM25 weight | Candidates | Relevance floor | Chunks kept | Sem-P | Top-Cov |
+|-------------|------------|-----------------|-------------|-------|---------|
+| 1× | 20 | None | 5 | 0.543 | 70.0% |
+| 1× | 20 | None | 7 | 0.526 | 73.3% |
+| 2× | 20 | None | 7 | 0.478 | 73.3% |
+| 1.5× | 30 | 0.30 | 7 | 0.542 | 76.7% |
+| 2× | 30 | 0.30 | 10 | 0.521 | 76.7% |
+| **2×** | **40** | **0.30** | **7** | **0.562** | **76.7%** |
 
-Total improvement: **+40% Sem-P, +33% Top-Cov** from baseline to final configuration.
+**Why a relevance floor?** Without it, low-relevance chunks get passed to the LLM, which can generate plausible-sounding but unsupported claims. Giving BM25 double weight only helped together with this floor and a wide first search.
+
+### 9.5 Deployed App and Best Offline Configuration
+
+| Setting | Deployed app (`api/main.py`) | Best offline configuration |
+|---------|------------------------------|----------------------------|
+| Embedding model | all-MiniLM-L6-v2 (384-dim, 80MB) | all-mpnet-base-v2 (768-dim, 420MB) |
+| Chunking | Recursive, 450 characters, 50 overlap | Recursive, 800 characters, 80 overlap |
+| Search | Vector only, in memory | Hybrid BM25 (2×) + vector, Reciprocal Rank Fusion |
+| Chunks sent to the LLM | k=7 | k=40 → 7, relevance floor 0.30 |
+
+The best offline configuration has not been moved into the app, and the app's own settings have no semantic score yet.
 
 ---
 
@@ -270,7 +302,7 @@ User uploads chest X-ray
 │  EfficientNet-B3    │
 │  CNN Classification │
 │  (14 conditions)    │
-│  AUC: 0.82          │
+│  Test AUC: 0.799    │
 └────────┬────────────┘
          │ Per-class optimized thresholds
          │ Confidence check (>15% required)
@@ -282,10 +314,9 @@ User uploads chest X-ray
          │
          ▼
 ┌─────────────────────┐
-│  Hybrid Retrieval   │
-│  BM25 + MPNet       │
-│  k=40 → k=7         │
-│  Relevance ≥ 0.30   │
+│  Vector Search      │
+│  MiniLM, in memory  │
+│  k=7                │
 └────────┬────────────┘
          │
          ▼
@@ -303,9 +334,9 @@ User uploads chest X-ray
 - LLM generation: ~1700ms
 - **Total: ~1.8 seconds**
 
-**Doctor override:** When the CNN's top prediction is below 30% confidence, the frontend displays "No significant findings — select a condition manually." The doctor can always override the CNN prediction regardless of confidence, ensuring clinical judgment takes precedence over AI classification.
+**Doctor override:** When the CNN's top prediction is below 15% confidence, or no condition passes its own threshold, the frontend displays "No significant findings detected — select a condition manually if clinical suspicion warrants." The doctor can always override the CNN prediction regardless of confidence, ensuring clinical judgment takes precedence over AI classification.
 
-**Condition-focused query augmentation:** When a condition is selected (by CNN or doctor), the query is augmented with disease-specific medical terms. For example, selecting "Pneumonia" appends "community-acquired empiric antibiotics CURB-65 chest radiograph treatment" to improve retrieval specificity.
+**Condition-focused query augmentation:** When a condition is selected (by CNN or doctor), the query is augmented with disease-specific medical terms. For example, selecting "Pneumonia" appends "pneumonia community-acquired empiric antibiotics CURB-65 chest radiograph treatment" to improve retrieval specificity.
 
 ---
 
@@ -319,7 +350,7 @@ User uploads chest X-ray
 | **Region** | northamerica-northeast1 (Montreal) | Data residency, low latency for Canadian users |
 | **Container** | Docker (python:3.11-slim) | Reproducible builds, isolated dependencies |
 | **LLM** | Groq API (Llama 3.3 70B) | Fast inference (~1.7s), free tier, swappable via env var |
-| **Min instances** | 1 | Eliminates cold start for portfolio demos |
+| **Min instances** | 1 | Eliminates cold starts |
 | **Resources** | 2 vCPU, 4GB RAM | Sufficient for model loading + inference |
 | **Timeout** | 300s | Accommodates LLM generation latency |
 
@@ -330,7 +361,7 @@ User uploads chest X-ray
 | GET | `/` | Frontend landing page |
 | GET | `/health` | Health check (corpus, model status) |
 | GET | `/stats` | Corpus and index statistics |
-| GET | `/conditions` | List of 14 supported conditions |
+| GET | `/conditions` | List of 15 options (14 conditions + Normal) |
 | POST | `/predict` | Upload X-ray → CNN predictions |
 | POST | `/analyze` | Full pipeline: X-ray → CNN → RAG → LLM |
 | POST | `/retrieve` | Text query → RAG retrieval |
@@ -351,7 +382,7 @@ User uploads chest X-ray
 
 ### Cost
 
-Running with `min-instances=1` costs approximately $50-70/month for idle time. With $416 in GCP free credits (expires June 2026), this is sustainable for the entire job search period.
+Running with `min-instances=1` was estimated at $50-70/month for idle time. The demo is currently offline.
 
 ---
 
@@ -360,7 +391,7 @@ Running with `min-instances=1` costs approximately $50-70/month for idle time. W
 ### Automated Testing
 
 **Framework:** pytest with FastAPI TestClient
-**Tests:** 16 endpoint tests covering all 7 API routes
+**Tests:** 16 endpoint tests covering all 8 API routes
 
 | Test Category | Tests | What It Validates |
 |---------------|-------|-------------------|
@@ -400,7 +431,7 @@ Running with `min-instances=1` costs approximately $50-70/month for idle time. W
 
 ### Motivation
 
-The sequential ETL pipeline (load → chunk → embed → store) processes documents one at a time. At 775 documents this takes seconds, but corpus growth to 10K–100K documents would create a bottleneck. Apache Spark enables parallel processing across partitions, scaling linearly with available compute.
+The sequential ETL pipeline (load → chunk → embed → store) processes documents one at a time. At 775 documents this takes seconds, but a corpus of 10K–100K documents would take much longer, mostly in the embedding step. Apache Spark can spread the work across partitions and machines.
 
 ### Pipeline Architecture
 
@@ -468,15 +499,15 @@ Benchmarked in April 2026 on GitHub Actions CI (standard Ubuntu runner, 2 partit
 | 25x | 19,375 | 21,582 | 9,464 | 4,337 | 18,823 | 1,029 docs/sec |
 | 50x | 38,750 | 40,932 | 10,522 | 6,439 | 23,626 | 1,640 docs/sec |
 
-**Key insight:** Chunking time remains near-constant (9-10.5s) as document count scales 50x. Throughput improves from 34 to 1,640 docs/sec -- a **48x improvement** -- because Spark's JVM startup overhead is amortized over more data. Dedup time scales sub-linearly due to Spark's shuffle-based `dropDuplicates`.
+**Key insight:** Chunking time remains near-constant (9-10.5s) as document count scales 50x. Throughput rises from 34 to 1,640 docs/sec because Spark's JVM startup overhead is amortized over more data. Dedup time scales sub-linearly due to Spark's shuffle-based `dropDuplicates`.
 
-**Note:** At 775 documents, Spark's JVM overhead makes it slower than sequential Python. The crossover point is approximately 2,000-3,000 documents. This is expected and documented honestly -- Spark is a scaling tool, not a small-data tool.
+**Note:** Splitting and deduplicating this text is light work, so sequential Python is still faster than Spark at every size in this table. Spark is a scaling tool, not a small-data tool: it would pay off with heavier work per document, such as embedding, or with data too large for one machine.
 
 ---
 
 ## 14. Frontend UX & Sample Case System
 
-- 15 verified NIH ChestX-ray14 sample cases with synced dual-dropdown (image + clinical description)
+- 15 sample cases (14 conditions and a normal X-ray) with synced dual-dropdown (image + clinical description)
 - Two-shine UX: green glow for results, dark gold for next action, auto-clear after 4s
 - MIN_CONFIDENCE lowered from 0.30 → 0.15 to stop blocking legitimate detections
 - needs_manual_selection flag when no condition exceeds threshold
@@ -488,23 +519,24 @@ Benchmarked in April 2026 on GitHub Actions CI (standard Ubuntu runner, 2 partit
 
 | Decision | What We Sacrificed | What We Gained |
 |----------|-------------------|----------------|
-| EfficientNet-B3 over ResNet50 | Slightly more complex architecture | Better AUC with fewer parameters |
-| Per-class thresholds over fixed 0.5 | Per-class tuning complexity | +63% mean F1 improvement |
-| MPNet over BioLORD | No biomedical pre-training | Better generalization, higher Sem-P |
-| Recursive 800 over fixed 512 | Slightly more implementation effort | Paragraph-aware splitting preserves clinical context |
-| Hybrid BM25+vector over vector-only | Added complexity | Catches exact medical terms vectors miss |
-| Relevance threshold filtering | May return fewer chunks | Reduces hallucination risk from noise chunks |
-| Semantic over keyword evaluation | More complex metric | Accurate measurement (keyword missed 50%+ of relevant chunks) |
+| EfficientNet-B3 over ResNet50 | Slightly lower accuracy (85.4% against 85.9%) | Fewer missed pneumonia cases (3 against 9), half the parameters |
+| Per-class thresholds over fixed 0.5 | Per-class tuning complexity | Higher mean F1 on the tuning images (section 6) |
+| MPNet over BioLORD (offline) | No biomedical pre-training | Higher topic coverage (73.3% against 66.7%) |
+| MiniLM over MPNet (deployed app) | Lower scores in the offline tests | 80MB model instead of 420MB |
+| Recursive 800 over fixed 512 (offline) | Lower topic coverage (70% against 80%) | Paragraph-aware splitting preserves clinical context, higher Sem-P |
+| Hybrid BM25+vector over vector-only (offline) | Added complexity, lower Sem-P | Catches exact medical terms vectors miss |
+| Relevance threshold filtering (offline) | May return fewer chunks | Reduces hallucination risk from noise chunks |
+| Semantic over keyword evaluation | More complex metric | Counts relevant chunks that use other words |
 | Groq over OpenAI/Anthropic API | Less capable model | Free tier, fast inference, swappable via env var |
 | GCP Cloud Run over bare VM | Less control | Auto-scaling, managed SSL, zero ops |
-| min-instances=1 over 0 | ~$50-70/month cost | Eliminates cold start for recruiter visits |
+| min-instances=1 over 0 | ~$50-70/month cost | Eliminates cold starts |
 | Patient-level data split | Fewer training images per patient | Prevents data leakage, honest evaluation metrics |
 | Doctor override over CNN-only | Added UI complexity | Clinical judgment always takes precedence |
 | MIN_CONFIDENCE 0.15 over 0.30 | Some low-confidence predictions shown | Stops blocking legitimate detections like Infiltration |
-| 15 verified samples over random | Curation effort | Recruiter demo is reliable, no broken cases |
+| 15 fixed samples over random | Curation effort | Every visitor tries the same known cases |
 | pytest + GitHub Actions CI over manual testing | CI setup time | Automated quality gate, catches regressions on every push |
-| PySpark scale test in CI | Adds ~30s to pipeline | Proves Spark competency on CV 
-| Spark pipeline over sequential-only ETL | JVM overhead at small scale | 48× throughput at 50× corpus size, production-grade pattern |
+| PySpark scale test in CI | Adds ~30s to pipeline | Checks the Spark steps at 1x–50x scale on every push |
+| Spark pipeline next to the sequential ETL | Slower than plain Python at the sizes tested | The same steps can run on more data and more machines |
 
 ---
 
@@ -525,3 +557,4 @@ Benchmarked in April 2026 on GitHub Actions CI (standard Ubuntu runner, 2 partit
 | 2026-04-07 | Frontend UX: synced dual-dropdown, 15 NIH sample cases, two-shine system | Ion Turcan |
 | 2026-04-07 | Fixed MIN_CONFIDENCE (0.30→0.15), click propagation, PR workflow | Ion Turcan |
 | 2026-12-28 | Marked the live demo as offline, replaced the CPU count in the Spark benchmark with the runner type | Ion Turcan |
+| 2026-12-29 | Checked against the code and the saved results: deployed search settings, per-class AUC, Round 3 scores, threshold method, GPU, Spark note | Ion Turcan |
