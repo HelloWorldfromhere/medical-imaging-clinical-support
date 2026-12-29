@@ -238,8 +238,8 @@ def load_data():
 
     logger.info("Label distribution:")
     for condition in CONDITIONS:
-        condition_clean = condition.replace("_", " ")
-        count = df["Finding Labels"].str.contains(condition_clean).sum()
+        # The CSV keeps the underscore (Pleural_Thickening), so search for the name as it is
+        count = df["Finding Labels"].str.contains(condition, regex=False).sum()
         logger.info(f"  {condition}: {count} ({100*count/len(df):.1f}%)")
 
     if "Patient ID" in df.columns:
